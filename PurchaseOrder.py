@@ -5,13 +5,14 @@ from tkinter.scrolledtext import ScrolledText
 import os
 from datetime import datetime
 import win32com.client as win32
+import re
 
 # =========================
 # UI Initialization
 # =========================
 root = tk.Tk()
-root.title("SAP Multi-Location Inventory Aggregator V11.0")
-root.geometry("1100x900")  # 此处已修正为正确的 "x" 格式
+root.title("SAP Multi-Location Inventory Aggregator V12.0")
+root.geometry("1100x900")
 
 # Variables
 location1_path = tk.StringVar()
@@ -30,7 +31,7 @@ def browse_file(var, title):
         var.set(p)
 
 
-# UI Layout (Keep Original)
+# UI Layout
 frame_top = tk.LabelFrame(root, text="File Selection", padx=10, pady=10)
 frame_top.pack(fill="x", padx=15, pady=10)
 
@@ -70,6 +71,59 @@ def log_msg(msg, level="INFO"):
     log.insert("end", f"{prefix} {msg}\n")
     log.see("end")
     root.update_idletasks()
+
+
+# =========================
+# Unit Conversion Logic
+# =========================
+UNIT_CONVERSIONS = {
+    # Mass conversions (基准: g)
+    'KG': 1000, 'G': 1, 'MG': 0.001, 'UG': 0.000001,
+    'kg': 1000, 'g': 1, 'mg': 0.001, 'ug': 0.000001,
+
+    # Volume conversions (基准: ml)
+    'L': 1000, 'ML': 1, 'UL': 0.001,
+    'l': 1000, 'ml': 1, 'ul': 0.001,
+
+    # Activity conversions (基准: U)
+    'KU': 1000, 'U': 1,
+    'ku': 1000, 'u': 1,
+}
+
+
+def normalize_unit(unit_str):
+    """标准化单位字符串"""
+    if not unit_str or pd.isna(unit_str):
+        return ""
+    return str(unit_str).strip().upper()
+
+
+def convert_quantity(qty, from_unit, to_unit):
+    """
+    转换数量从 from_unit 到 to_unit
+    返回: 转换后的数量, 如果无法转换则返回原数量
+    """
+    try:
+        qty_float = float(qty)
+    except (ValueError, TypeError):
+        return 0  # 如果数量无法转换，返回0
+
+    from_unit = normalize_unit(from_unit)
+    to_unit = normalize_unit(to_unit)
+
+    if not from_unit or not to_unit or from_unit == to_unit:
+        return qty_float
+
+    # 查找转换关系
+    from_factor = UNIT_CONVERSIONS.get(from_unit)
+    to_factor = UNIT_CONVERSIONS.get(to_unit)
+
+    if from_factor is not None and to_factor is not None:
+        # 先转换到基准单位，再转换到目标单位
+        return qty_float * from_factor / to_factor
+
+    # 如果无法转换，按1:1处理
+    return qty_float
 
 
 # =========================
@@ -114,13 +168,14 @@ def merge_locations(locations_data):
                 merged[code]['total_qty'] += item['qty']
                 if not merged[code]['unit'] and item['unit']:
                     merged[code]['unit'] = item['unit']
+    # 正确顺序: [Code, Qty, Unit] - 对应 A(代码), B(数量), C(单位)
     result = [[k, v['total_qty'], v['unit']] for k, v in merged.items()]
     log_msg(f"Merge Complete: {len(result)} unique codes", "SUCCESS")
     return result
 
 
 # =========================
-# Excel Processing
+# Excel Processing with Advanced Logic
 # =========================
 def process_excel(output_file, data):
     log_msg("Starting Excel automation...")
@@ -134,7 +189,7 @@ def process_excel(output_file, data):
         wb.SaveAs(os.path.abspath(output_file))
         xlErrNA = -2146826246
 
-        # Step 1: 写入数据
+        # Step 1: 写入原始数据
         ws1 = wb.Worksheets("Step 1 SAP Export")
         last_row = ws1.UsedRange.Rows.Count
         if last_row > 1:
@@ -149,31 +204,108 @@ def process_excel(output_file, data):
         if used_rows_s2 > 1:
             check_range_s2 = ws2.Range(f"G1:G{used_rows_s2}")
             for cell in check_range_s2:
-                if cell.Value == xlErrNA: cell.Value = 0
+                if cell.Value == xlErrNA:
+                    cell.Value = 0
 
         # Step 3: 刷新透视表
         log_msg("Refreshing Step 3 Results Pivot Tables...")
         ws3 = wb.Worksheets("Step 3 Results")
         for pt in ws3.PivotTables():
             pt.RefreshTable()
-
         wb.RefreshAll()
         excel.CalculateUntilAsyncQueriesDone()
         log_msg("Step 3 Results refreshed", "SUCCESS")
 
-        # Step 4: 修复 I 列 N/A
-        log_msg("Scanning Step 4 Column I for errors...")
+        # ==========================================
+        # 新增：高级聚合逻辑 - Step 4 处理
+        # ==========================================
+        log_msg("Starting Step 4 advanced aggregation...")
         ws4 = wb.Worksheets("Step 4 raw material")
+
+        # 读取 Step 1 数据并按前7位分组
+        log_msg("Grouping Step 1 data by material prefix...")
+        step1_grouped = {}  # {前缀: [{qty, unit}, ...]}
+
+        for i in range(2, len(data) + 2):  # 从第2行开始
+            code = ws1.Cells(i, 1).Value  # A列 = 代码
+            qty = ws1.Cells(i, 2).Value  # B列 = 数量
+            unit = ws1.Cells(i, 3).Value  # C列 = 单位
+
+            if code and qty is not None:
+                code_str = str(code).strip()
+                # 确保 qty 是数字
+                try:
+                    qty_float = float(qty)
+                except (ValueError, TypeError):
+                    continue  # 跳过无法转换的数量
+
+                if len(code_str) >= 7:
+                    prefix = code_str[:7].upper()  # A100793
+                    if prefix not in step1_grouped:
+                        step1_grouped[prefix] = []
+                    step1_grouped[prefix].append({'qty': qty_float, 'unit': str(unit) if unit else ''})
+
+        log_msg(f"Grouped into {len(step1_grouped)} material prefixes", "SUCCESS")
+
+        # 遍历 Step 4 的每一行
+        log_msg("Processing Step 4 rows...")
         used_rows_s4 = ws4.UsedRange.Rows.Count
-        if used_rows_s4 > 1:
-            # I列是第 9 列
-            check_range_s4 = ws4.Range(ws4.Cells(1, 9), ws4.Cells(used_rows_s4, 9))
-            err_count = 0
-            for cell in check_range_s4:
-                if cell.Value == xlErrNA:
-                    cell.Value = 0
-                    err_count += 1
-            log_msg(f"Fixed {err_count} #N/A errors in Step 4", "SUCCESS")
+        processed_count = 0
+
+        for row_idx in range(2, used_rows_s4 + 1):  # 从第2行开始
+            # 读取 B, C, D 列的物料代码
+            b_val = ws4.Cells(row_idx, 2).Value  # B列
+            c_val = ws4.Cells(row_idx, 3).Value  # C列
+            d_val = ws4.Cells(row_idx, 4).Value  # D列
+            h_val = ws4.Cells(row_idx, 8).Value  # H列 (目标单位)
+
+            target_unit = str(h_val).strip() if h_val else ""
+
+            total_qty = 0
+            found_any = False
+
+            # 处理 B, C, D 三列
+            for col_val in [b_val, c_val, d_val]:
+                if not col_val or pd.isna(col_val):
+                    continue
+
+                material_code = str(col_val).strip().upper()
+
+                # 验证是否是字母+6位数字格式 (A123456, F123456, B123456等)
+                if not re.match(r'^[A-Z]\d{6}', material_code):
+                    continue
+
+                prefix = material_code[:7]
+
+                # 如果在 Step 1 中找到该前缀
+                if prefix in step1_grouped:
+                    found_any = True
+                    # 转换所有相关数量到目标单位并求和
+                    for item in step1_grouped[prefix]:
+                        converted_qty = convert_quantity(item['qty'], item['unit'], target_unit)
+                        total_qty += converted_qty
+
+            # 写入 I列 (第9列)
+            if found_any:
+                ws4.Cells(row_idx, 9).Value = total_qty
+                processed_count += 1
+            else:
+                # 如果没有找到任何匹配，保持原值或设为0（取决于原来是否有公式）
+                current_val = ws4.Cells(row_idx, 9).Value
+                if current_val == xlErrNA:
+                    ws4.Cells(row_idx, 9).Value = 0
+
+        log_msg(f"Processed {processed_count} rows in Step 4", "SUCCESS")
+
+        # 最后再次修复 I列的 #N/A 错误
+        log_msg("Final scan for Step 4 Column I errors...")
+        err_count = 0
+        for row_idx in range(1, used_rows_s4 + 1):
+            cell_val = ws4.Cells(row_idx, 9).Value
+            if cell_val == xlErrNA:
+                ws4.Cells(row_idx, 9).Value = 0
+                err_count += 1
+        log_msg(f"Fixed {err_count} #N/A errors in Step 4", "SUCCESS")
 
         wb.Save()
         log_msg("Workbook saved successfully!", "SUCCESS")
@@ -182,7 +314,8 @@ def process_excel(output_file, data):
         log_msg(f"Excel Processing Error: {e}", "ERROR")
         raise
     finally:
-        if wb: wb.Close()
+        if wb:
+            wb.Close()
         excel.Quit()
 
 
@@ -196,10 +329,14 @@ def start():
     log_msg("=" * 50)
     try:
         paths = []
-        if location1_path.get(): paths.append((location1_path.get(), "Loc 1"))
-        if location2_path.get(): paths.append((location2_path.get(), "Loc 2"))
-        if location3_path.get(): paths.append((location3_path.get(), "Loc 3"))
-        if location4_path.get(): paths.append((location4_path.get(), "Loc 4"))
+        if location1_path.get():
+            paths.append((location1_path.get(), "Loc 1"))
+        if location2_path.get():
+            paths.append((location2_path.get(), "Loc 2"))
+        if location3_path.get():
+            paths.append((location3_path.get(), "Loc 3"))
+        if location4_path.get():
+            paths.append((location4_path.get(), "Loc 4"))
 
         all_data = []
         for p, name in paths:
@@ -208,7 +345,7 @@ def start():
         final_merged = merge_locations(all_data)
 
         if not final_merged:
-            messagebox.showwarning("Warning", "No valid data found")
+            messagebox.showwarning("Warning", "No valid data found to process")
             return
 
         folder = os.path.dirname(raw_path.get())
@@ -220,20 +357,28 @@ def start():
         process_excel(full_output_path, final_merged)
 
         log_msg("=" * 50)
-        log_msg("PROCESS COMPLETED!", "SUCCESS")
+        log_msg("PROCESS COMPLETED SUCCESSFULLY!", "SUCCESS")
+        log_msg(f"Output: {full_output_path}")
         messagebox.showinfo("Success", f"Process Finished!\n\nSaved as:\n{output_name}")
+
     except Exception as e:
         log_msg(f"System Crash: {str(e)}", "ERROR")
         messagebox.showerror("Execution Failed", f"An error occurred:\n{e}")
 
 
-# =========================
-# Bottom Button
-# =========================
 btn_frame = tk.Frame(root)
 btn_frame.pack(pady=20)
-tk.Button(btn_frame, text="🚀 Run Aggregation Task", command=start, bg="#4CAF50", fg="white",
-          font=("Arial", 12, "bold"), width=30, height=2).pack()
+
+tk.Button(
+    btn_frame,
+    text="🚀 Run Aggregation Task",
+    command=start,
+    bg="#4CAF50",
+    fg="white",
+    font=("Arial", 12, "bold"),
+    width=30,
+    height=2
+).pack()
 
 log_msg("Ready. Select files and click 'Run Aggregation Task'.")
 root.mainloop()

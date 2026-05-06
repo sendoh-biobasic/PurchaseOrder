@@ -11,7 +11,7 @@ import re
 # UI Initialization
 # =========================
 root = tk.Tk()
-root.title("SAP Multi-Location Inventory Aggregator V12.0")
+root.title("SAP Multi-Location Inventory Aggregator")
 root.geometry("1100x900")
 
 # Variables
@@ -71,6 +71,55 @@ def log_msg(msg, level="INFO"):
     log.insert("end", f"{prefix} {msg}\n")
     log.see("end")
     root.update_idletasks()
+
+
+# =========================
+# Special Item Conversion Configuration
+# =========================
+# 在这里添加需要特殊转换的物料代码及其转换规则
+SPECIAL_ITEM_CONVERSIONS = {
+    # 格式: '物料代码前缀': {'from_unit': '原单位', 'to_unit': '目标单位', 'factor': 转换系数}
+    'Z007614': {'from_unit': 'PK', 'to_unit': 'G', 'factor': 100},  # 1 PK = 100 G
+
+    # 可以继续添加其他特殊物料:
+    # 'Z007615': {'from_unit': 'BOX', 'to_unit': 'EA', 'factor': 50},  # 1 BOX = 50 EA
+    # 'A123456': {'from_unit': 'DRUM', 'to_unit': 'L', 'factor': 200},  # 1 DRUM = 200 L
+}
+
+
+def apply_special_conversion(code, qty, unit):
+    """
+    检查物料代码是否需要特殊转换，如果需要则进行转换
+
+    参数:
+        code: 物料代码 (如 Z007614-0001)
+        qty: 数量
+        unit: 单位
+
+    返回:
+        (转换后的数量, 转换后的单位)
+    """
+    # 提取前7位物料代码前缀
+    if not code or len(str(code)) < 7:
+        return qty, unit
+
+    prefix = str(code)[:7].upper()
+
+    # 检查是否在特殊转换列表中
+    if prefix in SPECIAL_ITEM_CONVERSIONS:
+        conversion = SPECIAL_ITEM_CONVERSIONS[prefix]
+        from_unit = normalize_unit(conversion['from_unit'])
+        current_unit = normalize_unit(unit)
+
+        # 如果当前单位匹配需要转换的单位
+        if current_unit == from_unit:
+            new_qty = qty * conversion['factor']
+            new_unit = conversion['to_unit']
+            log_msg(f"  [SPECIAL] {prefix}: {qty} {unit} → {new_qty} {new_unit}", "INFO")
+            return new_qty, new_unit
+
+    # 不需要转换，返回原值
+    return qty, unit
 
 
 # =========================
@@ -162,12 +211,19 @@ def merge_locations(locations_data):
     for location_data in locations_data:
         for item in location_data:
             code = item['code']
+            qty = item['qty']
+            unit = item['unit']
+
+            # 应用特殊物料转换
+            converted_qty, converted_unit = apply_special_conversion(code, qty, unit)
+
             if code not in merged:
-                merged[code] = {'unit': item['unit'], 'total_qty': item['qty']}
+                merged[code] = {'unit': converted_unit, 'total_qty': converted_qty}
             else:
-                merged[code]['total_qty'] += item['qty']
-                if not merged[code]['unit'] and item['unit']:
-                    merged[code]['unit'] = item['unit']
+                merged[code]['total_qty'] += converted_qty
+                if not merged[code]['unit'] and converted_unit:
+                    merged[code]['unit'] = converted_unit
+
     # 正确顺序: [Code, Qty, Unit] - 对应 A(代码), B(数量), C(单位)
     result = [[k, v['total_qty'], v['unit']] for k, v in merged.items()]
     log_msg(f"Merge Complete: {len(result)} unique codes", "SUCCESS")
@@ -209,12 +265,20 @@ def process_excel(output_file, data):
 
         # Step 3: 刷新透视表
         log_msg("Refreshing Step 3 Results Pivot Tables...")
-        ws3 = wb.Worksheets("Step 3 Results")
-        for pt in ws3.PivotTables():
-            pt.RefreshTable()
-        wb.RefreshAll()
-        excel.CalculateUntilAsyncQueriesDone()
-        log_msg("Step 3 Results refreshed", "SUCCESS")
+        try:
+            ws3 = wb.Worksheets("Step 3 Results")
+            for pt in ws3.PivotTables():
+                try:
+                    pt.RefreshTable()
+                except Exception as pt_error:
+                    log_msg(f"Warning: Could not refresh pivot table: {pt.Name}", "WARN")
+
+            wb.RefreshAll()
+            excel.CalculateUntilAsyncQueriesDone()
+            log_msg("Step 3 Results refreshed", "SUCCESS")
+        except Exception as e:
+            log_msg(f"Warning: Step 3 pivot refresh skipped: {str(e)}", "WARN")
+            log_msg("Continuing with remaining steps...", "INFO")
 
         # ==========================================
         # 新增：高级聚合逻辑 - Step 4 处理
@@ -371,7 +435,7 @@ btn_frame.pack(pady=20)
 
 tk.Button(
     btn_frame,
-    text="🚀 Run Aggregation Task",
+    text="Run",
     command=start,
     bg="#4CAF50",
     fg="white",

@@ -123,6 +123,27 @@ def apply_special_conversion(code, qty, unit):
 
 
 # =========================
+# Item-Specific Unit Equivalence (仅特定物料的单位等价组)
+# =========================
+# 在这里添加需要按固定比率(通常1:1:1)互相换算的特定物料代码前缀
+# 格式: '物料代码前缀': {单位1, 单位2, 单位3, ...}  # 这些单位之间按 1:1 处理
+# 注意: 每个物料代码是独立判断的，不同行的物料互不影响
+ITEM_UNIT_EQUIVALENCE = {
+    # 第一组 (Step 4 某一行的 B/C/D 列): F990004, F605113, 1002301
+    'F990004': {'EA', 'PK', 'PCS'},
+    'F605113': {'EA', 'PK', 'PCS'},
+    '1002301': {'EA', 'PK', 'PCS'},
+
+    # 第二组 (Step 4 另一行的 B/C/D 列): 1001678, F605115, 1002300
+    '1001678': {'EA', 'PK', 'PCS'},
+    'F605115': {'EA', 'PK', 'PCS'},
+    '1002300': {'EA', 'PK', 'PCS'},
+
+    # 可以继续添加其他特定物料的单位等价组:
+    # '物料前缀': {'单位A', '单位B'},
+}
+
+# =========================
 # Unit Conversion Logic
 # =========================
 UNIT_CONVERSIONS = {
@@ -147,25 +168,34 @@ def normalize_unit(unit_str):
     return str(unit_str).strip().upper()
 
 
-def convert_quantity(qty, from_unit, to_unit):
+def convert_quantity(qty, from_unit, to_unit, prefix=None):
     """
     转换数量从 from_unit 到 to_unit
     返回: 转换后的数量, 如果无法转换则返回原数量
+
+    参数:
+        prefix: 物料代码前7位，用于检查是否属于特定物料的单位等价组
     """
     try:
         qty_float = float(qty)
     except (ValueError, TypeError):
         return 0  # 如果数量无法转换，返回0
 
-    from_unit = normalize_unit(from_unit)
-    to_unit = normalize_unit(to_unit)
+    from_unit_norm = normalize_unit(from_unit)
+    to_unit_norm = normalize_unit(to_unit)
 
-    if not from_unit or not to_unit or from_unit == to_unit:
+    if not from_unit_norm or not to_unit_norm or from_unit_norm == to_unit_norm:
         return qty_float
 
-    # 查找转换关系
-    from_factor = UNIT_CONVERSIONS.get(from_unit)
-    to_factor = UNIT_CONVERSIONS.get(to_unit)
+    # 检查是否属于特定物料的单位等价组 (按1:1处理)
+    if prefix and prefix in ITEM_UNIT_EQUIVALENCE:
+        equivalence_set = ITEM_UNIT_EQUIVALENCE[prefix]
+        if from_unit_norm in equivalence_set and to_unit_norm in equivalence_set:
+            return qty_float
+
+    # 查找通用转换关系
+    from_factor = UNIT_CONVERSIONS.get(from_unit_norm)
+    to_factor = UNIT_CONVERSIONS.get(to_unit_norm)
 
     if from_factor is not None and to_factor is not None:
         # 先转换到基准单位，再转换到目标单位
@@ -335,8 +365,8 @@ def process_excel(output_file, data):
 
                 material_code = str(col_val).strip().upper()
 
-                # 验证是否是字母+6位数字格式 (A123456, F123456, B123456等)
-                if not re.match(r'^[A-Z]\d{6}', material_code):
+                # 验证格式: 字母+6位数字 (A123456) 或 纯7位数字 (1000569)
+                if not re.match(r'^([A-Z]\d{6}|\d{7})', material_code):
                     continue
 
                 prefix = material_code[:7]
@@ -346,7 +376,7 @@ def process_excel(output_file, data):
                     found_any = True
                     # 转换所有相关数量到目标单位并求和
                     for item in step1_grouped[prefix]:
-                        converted_qty = convert_quantity(item['qty'], item['unit'], target_unit)
+                        converted_qty = convert_quantity(item['qty'], item['unit'], target_unit, prefix=prefix)
                         total_qty += converted_qty
 
             # 写入 I列 (第9列)
@@ -435,7 +465,7 @@ btn_frame.pack(pady=20)
 
 tk.Button(
     btn_frame,
-    text="Run",
+    text="🚀 Run Aggregation Task",
     command=start,
     bg="#4CAF50",
     fg="white",

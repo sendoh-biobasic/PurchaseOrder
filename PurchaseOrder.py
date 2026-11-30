@@ -11,7 +11,7 @@ import re
 # UI Initialization
 # =========================
 root = tk.Tk()
-root.title("SAP Multi-Location Inventory Aggregator")
+root.title("SAP Multi-Location Inventory Aggregator V12.0")
 root.geometry("1100x900")
 
 # Variables
@@ -144,6 +144,19 @@ ITEM_UNIT_EQUIVALENCE = {
 }
 
 # =========================
+# Item-Specific Step 4 Conversion (仅在 Step 4 计算 I列 时使用)
+# =========================
+# 用于 Step 1 单位(如 PK)与 Step 4 H列单位之间有专属换算率的物料
+# 只影响 Step 4 的 I列，不会改动 Step 1 的数据 (所以不影响 Step 2/3 自带的公式)
+# 格式: '物料代码前7位': {'from_unit': 'Step 1 里的单位', 'factor': 换算到 H列单位的倍数}
+ITEM_STEP4_CONVERSIONS = {
+    'F605004': {'from_unit': 'PK', 'factor': 10},  # 1 PK = 10 个 H列单位 (请核对)
+
+    # 可以继续添加:
+    # 'F123456': {'from_unit': 'BOX', 'factor': 24},
+}
+
+# =========================
 # Unit Conversion Logic
 # =========================
 UNIT_CONVERSIONS = {
@@ -186,6 +199,12 @@ def convert_quantity(qty, from_unit, to_unit, prefix=None):
 
     if not from_unit_norm or not to_unit_norm or from_unit_norm == to_unit_norm:
         return qty_float
+
+    # 检查是否属于特定物料的专属换算率 (Step 4 专用)
+    if prefix and prefix in ITEM_STEP4_CONVERSIONS:
+        rule = ITEM_STEP4_CONVERSIONS[prefix]
+        if from_unit_norm == normalize_unit(rule['from_unit']):
+            return qty_float * rule['factor']
 
     # 检查是否属于特定物料的单位等价组 (按1:1处理)
     if prefix and prefix in ITEM_UNIT_EQUIVALENCE:

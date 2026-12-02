@@ -151,6 +151,14 @@ ITEM_UNIT_EQUIVALENCE = {
 # 格式: '物料代码前7位': {'from_unit': 'Step 1 里的单位', 'factor': 换算到 H列单位的倍数}
 ITEM_STEP4_CONVERSIONS = {
     'F605004': {'from_unit': 'PK', 'factor': 10},  # 1 PK = 10 个 H列单位 (请核对)
+    'F605002': {'from_unit': 'PK', 'factor': 10},
+    'F605006': {'from_unit': 'PK', 'factor': 10},
+    'F605010': {'from_unit': 'PK', 'factor': 10},
+    'F605012': {'from_unit': 'PK', 'factor': 5},
+    'F606001': {'from_unit': 'CS', 'factor': 100},
+    'F606002': {'from_unit': 'CS', 'factor': 60},
+    'F606005': {'from_unit': 'CS', 'factor': 70},
+    'F606007': {'from_unit': 'CS', 'factor': 48},
 
     # 可以继续添加:
     # 'F123456': {'from_unit': 'BOX', 'factor': 24},
